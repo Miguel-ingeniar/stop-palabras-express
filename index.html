@@ -273,6 +273,22 @@ table.t td:last-child,table.t th:last-child{text-align:right;font-weight:800;col
 .timeup{position:absolute;inset:0;display:grid;place-items:center;background:rgba(5,4,25,.6);font-size:44px;font-weight:900;z-index:15;animation:pop .3s;text-align:center}
 .credit{margin:22px 0 4px;text-align:center;font-size:11px;color:rgba(183,177,238,.55);letter-spacing:.2px}
 .credit a{color:inherit;text-decoration:none}
+/* ----- teclado del juego (sin autocorrector) ----- */
+#kbd{padding:6px 4px calc(8px + env(safe-area-inset-bottom));background:#0a082d;border-top:1px solid var(--line);user-select:none;-webkit-user-select:none}
+.krow{display:flex;justify-content:center;gap:4px;margin-top:6px}
+.krow:first-child{margin-top:0}
+.k{flex:1;min-width:0;height:44px;border-radius:9px;background:rgba(255,255,255,.16);font-weight:800;font-size:18px;touch-action:none}
+.k.hit{background:var(--teal);color:#0d0a36}
+.k.wide{flex:1.8}
+.k.space{flex:6;font-size:14px}
+.k.next{flex:3.5;font-size:14px;background:rgba(31,214,196,.3)}
+.with-kbd .field{margin-bottom:8px}
+.with-kbd .field input{padding:10px 14px;scroll-margin:100px 0 90px}
+.with-kbd .rhead .tile{width:52px;height:52px;font-size:34px}
+.with-kbd .stopbar{padding:8px 16px}
+.with-kbd .stopbtn{padding:11px;font-size:24px}
+.with-kbd .stopbtn:disabled{font-size:13px}
+@media (max-height:640px){.k{height:36px}}
 /* ----- emparejar por QR (sala sin internet) ----- */
 .pair{position:absolute;inset:0;z-index:30;background:rgba(10,8,45,.985);padding:18px 16px calc(16px + env(safe-area-inset-bottom));overflow-y:auto;display:flex;flex-direction:column;gap:12px}
 .pair h2{font-size:21px;text-align:center}
@@ -302,6 +318,7 @@ table.t td:last-child,table.t th:last-child{text-align:right;font-weight:800;col
 <div id="fx" aria-hidden="true"></div>
 <div id="app">
   <main id="screen"></main>
+  <div id="kbd" hidden></div>
   <nav id="nav" aria-label="Navegación principal"></nav>
   <div id="overlay"></div>
 </div>
@@ -13015,7 +13032,7 @@ const DEFAULTS = {
     sound: true, music: false, vibe: true,
     excluded: DEFAULT_EXCLUDED.slice(),
     active: CATS.map(c => c.id), custom: [],
-    mode: 'bots', bots: 2, locals: ['Jugador 2']
+    mode: 'bots', bots: 2, locals: ['Jugador 2'], kbd: true
   },
   stats: { games: 0, best: 0, xp: 0, streak: 0, lastDay: '', cat: {}, history: [], daily: {} }
 };
@@ -13105,6 +13122,7 @@ function render() {
   const isTab = TABS.some(t => t.id === route);
   navEl.classList.toggle('hide', !isTab);
   navEl.innerHTML = TABS.map(t => `<button data-act="tab" data-r="${t.id}" class="${route === t.id ? 'on' : ''}"><b>${t.ic}</b>${t.t}</button>`).join('');
+  syncKbd();
   if (POST[route]) POST[route]();
 }
 function toast(msg) {
@@ -13267,6 +13285,7 @@ function screenSettings() {
       <div><label>Sonido y efectos</label>${tgl('sound', s.sound, 't1', '🔊')}</div>
       <div><label>Música</label>${tgl('music', s.music, 't2', '🎵')}</div>
       <div><label>Vibración</label>${tgl('vibe', s.vibe, 't3', '📳')}</div>
+      <div><label>Teclado sin ayudas</label>${tgl('kbd', s.kbd, 't1', '⌨️')}</div>
     </div>
     <div class="lbl">Dificultad de los bots</div>${seg('diff', s.diff, [['easy', 'Fácil'], ['normal', 'Normal'], ['expert', 'Experto']])}
     <div class="lbl">Tiempo por ronda</div>${seg('time', s.time, [[0, 'Sin límite'], [60, '60 s'], [90, '90 s'], [120, '120 s']])}
@@ -13320,7 +13339,7 @@ function screenRound() {
   const fields = G.cats.map((c, i) => {
     const meta = CATS.find(x => x.id === c) || {icon: '✨'};
     return `<label class="field"><span class="fl"><span>${meta.icon}</span>${esc(c)}</span>
-      <input data-cat="${esc(c)}" autocomplete="off" autocapitalize="words" spellcheck="false" enterkeyhint="${i === G.cats.length - 1 ? 'done' : 'next'}" placeholder="Empieza con ${G.letter}…"></label>`;
+      <input data-cat="${esc(c)}" autocomplete="off" autocorrect="off" autocapitalize="words" spellcheck="false" maxlength="40" ${useGameKbd() ? 'inputmode="none"' : ''} enterkeyhint="${i === G.cats.length - 1 ? 'done' : 'next'}" placeholder="Empieza con ${G.letter}…"></label>`;
   }).join('');
   return `<div class="rhead"><div class="tile">${G.letter}</div>
     <div class="rinfo"><b>Ronda ${G.round + 1} de ${G.rounds}</b><span>${esc(p.name)} · ${p.total} pts</span></div>
@@ -13329,6 +13348,32 @@ function screenRound() {
     <form id="sheet" onsubmit="return false">${fields}</form>
     <div class="stopbar"><button class="stopbtn" id="stopbtn" data-act="stop" disabled>STOP</button></div>`;
 }
+
+/* ---- teclado propio: así el celular no corrige ni autocompleta las palabras ---- */
+const KEY_ROWS = ['QWERTYUIOP', 'ASDFGHJKLÑ', 'ZXCVBNM'];
+let activeInput = null, backTimer = null;
+const useGameKbd = () => !!(DB.settings.kbd && window.matchMedia && matchMedia('(pointer: coarse)').matches);   // solo en pantallas táctiles
+function syncKbd() {
+  const box = $('#kbd'), on = route === 'round' && useGameKbd();
+  box.hidden = !on; $('#app').classList.toggle('with-kbd', on); activeInput = null; stopBack();
+  const key = (k, label, cls = '') => `<button type="button" tabindex="-1" class="k ${cls}" data-key="${k}">${label || k}</button>`;
+  box.innerHTML = !on ? '' : KEY_ROWS.map((r, i) => `<div class="krow">${[...r].map(c => key(c)).join('')}${i === 2 ? key('back', '⌫', 'wide') : ''}</div>`).join('')
+    + `<div class="krow">${key('space', 'espacio', 'space')}${key('next', 'Siguiente ▶', 'next')}</div>`;
+}
+function kbdPress(k) {
+  const inp = activeInput; if (!inp || !inp.isConnected) return;
+  if (k === 'next') { const ins = $$('#sheet input'), i = ins.indexOf(inp); if (i < ins.length - 1) ins[i + 1].focus(); return; }
+  if (inp.readOnly) return;
+  let a = inp.selectionStart, b = inp.selectionEnd;
+  if (k === 'back') { if (a === b) a = Math.max(0, a - 1); inp.setRangeText('', a, b, 'end'); }
+  else {
+    const before = inp.value.slice(0, a), newWord = !before || before.endsWith(' ');
+    if ((k === 'space' && newWord) || inp.value.length - (b - a) >= 40) return;
+    inp.setRangeText(k === 'space' ? ' ' : newWord ? k : k.toLowerCase(), a, b, 'end');
+  }
+  updateSheet();
+}
+function stopBack() { clearTimeout(backTimer); clearInterval(backTimer); backTimer = null; }
 
 /* ---- revisión ---- */
 function screenReview() {
@@ -14138,6 +14183,24 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Enter' && t.id === 'newcat') ACT.addcat();
   if (e.key === 'Enter' && t.id === 'roomcode') ACT.joinroom();
 });
+// teclado del juego
+document.addEventListener('focusin', e => {
+  if (e.target.tagName !== 'INPUT' || !e.target.closest('#sheet')) return;
+  activeInput = e.target;
+  if (useGameKbd()) setTimeout(() => { if (activeInput) activeInput.scrollIntoView({block: 'nearest'}); }, 0);
+});
+document.addEventListener('pointerdown', e => {
+  const k = e.target.closest('#kbd [data-key]'); if (!k) return;
+  e.preventDefault(); stopBack();
+  k.classList.add('hit'); setTimeout(() => k.classList.remove('hit'), 110);
+  if (activeInput && document.activeElement !== activeInput) activeInput.focus({preventScroll: true});
+  kbdPress(k.dataset.key);
+  if (k.dataset.key === 'back') backTimer = setTimeout(() => { backTimer = setInterval(() => kbdPress('back'), 80); }, 400);
+});
+['pointerup', 'pointercancel'].forEach(t => document.addEventListener(t, stopBack));
+// en las casillas del juego no se permite pegar ni que el sistema reemplace palabras
+['paste', 'drop'].forEach(t => document.addEventListener(t, e => { if (e.target.closest && e.target.closest('#sheet')) e.preventDefault(); }));
+document.addEventListener('beforeinput', e => { if (e.inputType === 'insertReplacementText' && e.target.closest('#sheet')) e.preventDefault(); });
 // la música (si estaba activada) arranca con la primera interacción
 document.addEventListener('pointerdown', () => musicSync(), {once: true});
 
