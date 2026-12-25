@@ -210,6 +210,12 @@ h1,h2,h3,p{margin:0}
 .field input.ok{border-color:var(--green)}
 .field input.warn{border-color:var(--amber)}
 .field input:disabled{opacity:.6}
+stop-casilla{display:block;width:100%;padding:13px 14px;border-radius:16px;border:2px solid var(--line);background:rgba(0,0,0,.32);outline:none;font-size:17px;line-height:1.25;font-weight:700;white-space:pre;overflow:hidden;cursor:text;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;transition:border-color .15s,background .15s}
+stop-casilla:focus{border-color:var(--teal);background:rgba(0,0,0,.45)}
+stop-casilla.ok{border-color:var(--green)}stop-casilla.warn{border-color:var(--amber)}
+stop-casilla:empty::before{content:attr(placeholder);color:var(--mut);opacity:.75}
+stop-casilla:focus:not(.ro)::after{content:'';display:inline-block;width:2px;height:1.05em;margin-left:1px;vertical-align:-.15em;background:var(--teal);animation:blink 1.1s infinite}
+stop-casilla:empty:focus:not(.ro)::before{margin-left:0}
 .stopbar{position:sticky;bottom:-14px;margin:4px -16px -14px;padding:12px 16px calc(12px + env(safe-area-inset-bottom));
   background:linear-gradient(0deg,rgba(21,15,85,.98) 65%,transparent)}
 .stopbtn{width:100%;padding:18px;border-radius:999px;font-size:30px;font-weight:900;letter-spacing:4px;
@@ -283,7 +289,7 @@ table.t td:last-child,table.t th:last-child{text-align:right;font-weight:800;col
 .k.space{flex:6;font-size:14px}
 .k.next{flex:3.5;font-size:14px;background:rgba(31,214,196,.3)}
 .with-kbd .field{margin-bottom:8px}
-.with-kbd .field input{padding:10px 14px;scroll-margin:100px 0 90px}
+.with-kbd .field .cas{padding:10px 14px;scroll-margin:100px 0 90px}
 .with-kbd .rhead .tile{width:52px;height:52px;font-size:34px}
 .with-kbd .stopbar{padding:8px 16px}
 .with-kbd .stopbtn{padding:11px;font-size:24px}
@@ -13342,7 +13348,9 @@ function screenRound() {
   const fields = G.cats.map((c, i) => {
     const meta = CATS.find(x => x.id === c) || {icon: '✨'};
     return `<label class="field"><span class="fl"><span>${meta.icon}</span>${esc(c)}</span>
-      <input data-cat="${esc(c)}" autocomplete="off" autocorrect="off" autocapitalize="words" spellcheck="false" maxlength="40" ${useGameKbd() ? 'inputmode="none"' : ''} enterkeyhint="${i === G.cats.length - 1 ? 'done' : 'next'}" placeholder="Empieza con ${G.letter}…"></label>`;
+      ${useGameKbd()
+        ? `<stop-casilla class="cas" data-cat="${esc(c)}" tabindex="0" role="textbox" aria-label="${esc(c)}" placeholder="Empieza con ${G.letter}…"></stop-casilla>`
+        : `<input class="cas" data-cat="${esc(c)}" autocomplete="off" autocorrect="off" autocapitalize="words" spellcheck="false" maxlength="40" enterkeyhint="${i === G.cats.length - 1 ? 'done' : 'next'}" placeholder="Empieza con ${G.letter}…">`}</label>`;
   }).join('');
   return `<div class="rhead"><div class="tile">${G.letter}</div>
     <div class="rinfo"><b>Ronda ${G.round + 1} de ${G.rounds}</b><span>${esc(p.name)} · ${p.total} pts</span></div>
@@ -13354,6 +13362,14 @@ function screenRound() {
 
 /* ---- teclado propio: así el celular no corrige ni autocompleta las palabras ---- */
 const KEY_ROWS = ['QWERTYUIOP', 'ASDFGHJKLÑ', 'ZXCVBNM'];
+/* casilla para el teclado del juego. No es un <input>: así el sistema no la reconoce como
+   «nombre» o «apellido» y no abre su teclado ni sus sugerencias (pasaba en algunos Redmi) */
+if (window.customElements) customElements.define('stop-casilla', class extends HTMLElement {
+  get value() { return this._v || ''; }
+  set value(v) { this._v = String(v).slice(0, 40); this.textContent = this._v; this.scrollLeft = this.scrollWidth; }
+  get readOnly() { return !!this._ro; }
+  set readOnly(v) { this._ro = !!v; this.classList.toggle('ro', this._ro); }
+});
 let activeInput = null, backTimer = null;
 const useGameKbd = () => !!(DB.settings.kbd && window.matchMedia && matchMedia('(pointer: coarse)').matches);   // solo en pantallas táctiles
 function syncKbd() {
@@ -13365,14 +13381,14 @@ function syncKbd() {
 }
 function kbdPress(k) {
   const inp = activeInput; if (!inp || !inp.isConnected) return;
-  if (k === 'next') { const ins = $$('#sheet input'), i = ins.indexOf(inp); if (i < ins.length - 1) ins[i + 1].focus(); return; }
+  if (k === 'next') { const ins = $$('#sheet .cas'), i = ins.indexOf(inp); if (i < ins.length - 1) ins[i + 1].focus(); return; }
   if (inp.readOnly) return;
-  let a = inp.selectionStart, b = inp.selectionEnd;
-  if (k === 'back') { if (a === b) a = Math.max(0, a - 1); inp.setRangeText('', a, b, 'end'); }
+  const v = inp.value;
+  if (k === 'back') inp.value = [...v].slice(0, -1).join('');
   else {
-    const before = inp.value.slice(0, a), newWord = !before || before.endsWith(' ');
-    if ((k === 'space' && newWord) || inp.value.length - (b - a) >= 40) return;
-    inp.setRangeText(k === 'space' ? ' ' : newWord ? k : k.toLowerCase(), a, b, 'end');
+    const newWord = !v || v.endsWith(' ');
+    if ((k === 'space' && newWord) || v.length >= 40) return;
+    inp.value = v + (k === 'space' ? ' ' : newWord ? k.toUpperCase() : k.toLowerCase());
   }
   updateSheet();
 }
@@ -13517,14 +13533,14 @@ function enterRound() {
   go('round');
 }
 function postRound() {
-  const first = $('#sheet input'); if (first) first.focus({preventScroll: true});
+  const first = $('#sheet .cas'); if (first) first.focus({preventScroll: true});
   updateSheet();
   R.t0 = performance.now() - (R.skew || 0) * 1000;       // skew: segundos ya jugados al volver a una ronda empezada
   R.iv = setInterval(tick, 150); tick();
   NET.early.splice(0).forEach(guestOnMsg);      // avisos del anfitrión que llegaron antes de empezar
 }
 function updateSheet() {
-  let filled = 0; const inputs = $$('#sheet input');
+  let filled = 0; const inputs = $$('#sheet .cas');
   inputs.forEach(i => {
     const v = i.value.trim(); if (v) filled++;
     i.classList.toggle('ok', !!v && validWord(v, G.letter));
@@ -13565,14 +13581,14 @@ function callStop(by) {
   if (local) return finishRound(false);
   const mine = by === G.players[G.me || 0];
   $('#banner').innerHTML = `<div class="banner"><span class="n" id="bcount">5</span><div>${mine ? '¡Dijiste STOP!' : '¡' + esc(by.name) + ' dijo STOP!'}<div style="font-size:13px;font-weight:600;opacity:.9">${mine ? 'Los demás terminan en…' : 'Termina rápido lo que estés escribiendo'}</div></div></div>`;
-  if (mine) { $$('#sheet input').forEach(i => i.readOnly = true); }
+  if (mine) { $$('#sheet .cas').forEach(i => i.readOnly = true); }
   updateSheet();
 }
 function finishRound(timeUp) {
   if (R.locked) return; R.locked = true;
   clearInterval(R.iv); R.iv = null;
   const pi = meIdx(), ans = {};
-  $$('#sheet input').forEach(i => { ans[i.dataset.cat] = i.value.trim(); i.readOnly = true; });
+  $$('#sheet .cas').forEach(i => { ans[i.dataset.cat] = i.value.trim(); i.readOnly = true; });
   if (G.mode === 'online') clearTimeout(draftTimer);
   G.cur.answers[pi] = ans;
   if (G.mode === 'online') return finishOnline(ans);
@@ -13710,7 +13726,7 @@ async function keepAwake(on) {
     wakeLock = await navigator.wakeLock.request('screen');
   } catch (e) {}
 }
-const sheetNow = () => { const a = {}; $$('#sheet input').forEach(i => a[i.dataset.cat] = i.value.trim()); return a; };
+const sheetNow = () => { const a = {}; $$('#sheet .cas').forEach(i => a[i.dataset.cat] = i.value.trim()); return a; };
 /* lo que se va escribiendo se guarda y se manda al anfitrión: si alguien se cae, no pierde sus palabras */
 function draftFlush() {
   clearTimeout(draftTimer); draftTimer = null;
@@ -13726,7 +13742,7 @@ function draftLoad(fallback) {
 }
 function fillSheet(a) {
   if (!a) return;
-  $$('#sheet input').forEach(i => { if (a[i.dataset.cat]) i.value = a[i.dataset.cat]; });
+  $$('#sheet .cas').forEach(i => { if (a[i.dataset.cat]) i.value = a[i.dataset.cat]; });
   updateSheet();
 }
 /* entra a una ronda ya empezada: e = segundos jugados, stop = {by, left} si alguien ya dijo STOP */
@@ -14169,7 +14185,7 @@ function guestOnMsg(d) {
       if (route !== 'round' || !R) { NET.early.push(d); break; }
       if (d.t === 'end') finishRound(false);
       else {
-        if (d.by !== G.me) { R.pending = false; $$('#sheet input').forEach(i => i.readOnly = false); }
+        if (d.by !== G.me) { R.pending = false; $$('#sheet .cas').forEach(i => i.readOnly = false); }
         R.e = (performance.now() - R.t0) / 1000; callStop(G.players[d.by]);
       }
       break;
@@ -14495,7 +14511,7 @@ const ACT = {
     R.e = (performance.now() - R.t0) / 1000;
     if (G.mode === 'online' && !NET.isHost) {          // el invitado avisa al anfitrión; el primero en llegar gana
       R.pending = true; toHost({t: 'stop'});            // sin conexión en este momento, se reenvía al reconectar
-      $$('#sheet input').forEach(i => i.readOnly = true); updateSheet(); return;
+      $$('#sheet .cas').forEach(i => i.readOnly = true); updateSheet(); return;
     }
     callStop(mainPlayer());
   },
@@ -14538,17 +14554,25 @@ document.addEventListener('keydown', e => {
   const t = e.target;
   if (e.key === 'Enter' && t.closest && t.closest('#sheet')) {
     e.preventDefault();
-    const ins = $$('#sheet input'), i = ins.indexOf(t);
+    const ins = $$('#sheet .cas'), i = ins.indexOf(t);
     if (i < ins.length - 1) ins[i + 1].focus(); else t.blur();
+  }
+  if (t.tagName === 'STOP-CASILLA' && !e.ctrlKey && !e.metaKey && !e.altKey) {      // teclado físico (tabletas)
+    const k = e.key === 'Backspace' ? 'back' : e.key === ' ' ? 'space' : /^\p{L}$/u.test(e.key) ? e.key : '';
+    if (k) { e.preventDefault(); kbdPress(k); }
   }
   if (e.key === 'Enter' && t.id === 'newcat') ACT.addcat();
   if (e.key === 'Enter' && t.id === 'roomcode') ACT.joinroom();
 });
 // teclado del juego
 document.addEventListener('focusin', e => {
-  if (e.target.tagName !== 'INPUT' || !e.target.closest('#sheet')) return;
+  if (!e.target.closest('#sheet .cas')) return;
   activeInput = e.target;
   if (useGameKbd()) setTimeout(() => { if (activeInput) activeInput.scrollIntoView({block: 'nearest'}); }, 0);
+});
+// tocar el nombre de la categoría también elige su casilla
+document.addEventListener('click', e => {
+  const f = e.target.closest('#sheet .field'), c = f && f.querySelector('stop-casilla'); if (c && document.activeElement !== c) c.focus({preventScroll: true});
 });
 document.addEventListener('pointerdown', e => {
   const k = e.target.closest('#kbd [data-key]'); if (!k) return;
