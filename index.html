@@ -13316,6 +13316,7 @@ function screenDraw() {
 }
 function postDraw() {
   const el = $('#dl'), my = G.drawToken = Math.random();
+  if (!G.daily) seenLetter(G.letter);              // los invitados también la recuerdan, por si luego crean la sala
   const pool = ALPHABET.filter(l => !DB.settings.excluded.includes(l));
   let n = 0;
   const iv = setInterval(() => {
@@ -13502,12 +13503,23 @@ function startGame(opts = {}) {
   if (opts.daily) { G.mode = 'bots'; G.time = 60; G.dailyLetter = dailyLetter(); }
   nextRound();
 }
+/* sorteo sin repetir: las letras que ya salieron se recuerdan en el celular, también de una
+   partida a otra, y no vuelven hasta que hayan salido todas las activas */
+function seenLetter(l) {
+  const s = DB.settings;
+  s.seen = (Array.isArray(s.seen) ? s.seen : []).filter(x => x !== l).concat(l); save();
+}
 function pickLetter() {
   if (G.daily) return G.dailyLetter;
-  const ex = G.excluded || DB.settings.excluded, ok = l => !ex.includes(l);
-  let pool = ALPHABET.filter(l => ok(l) && !G.used.includes(l));
-  if (!pool.length) { G.used = []; pool = ALPHABET.filter(ok); }
-  const l = pick(pool); G.used.push(l); return l;
+  const s = DB.settings, ex = G.excluded || s.excluded, all = ALPHABET.filter(l => !ex.includes(l));
+  let seen = (Array.isArray(s.seen) ? s.seen : []).filter(l => all.includes(l));
+  let pool = all.filter(l => !seen.includes(l) && !G.used.includes(l));
+  if (!pool.length) {                                // ya salieron todas: nueva vuelta, sin traer de inmediato las últimas
+    s.seen = seen = seen.slice(-Math.floor(all.length / 3));
+    pool = all.filter(l => !seen.includes(l) && !G.used.includes(l));
+    if (!pool.length) { G.used = []; pool = all.filter(l => !seen.includes(l)); }
+  }
+  const l = pick(pool); G.used.push(l); seenLetter(l); return l;
 }
 function nextRound() {
   G.round++; G.letter = pickLetter(); G.cur = {answers: {}, over: {}}; G.turn = 0;
