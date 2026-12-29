@@ -295,6 +295,20 @@ table.t td:last-child,table.t th:last-child{text-align:right;font-weight:800;col
 .with-kbd .stopbtn{padding:11px;font-size:24px}
 .with-kbd .stopbtn:disabled{font-size:13px}
 @media (max-height:640px){.k{height:36px}}
+/* ----- sonidos rápidos y notas de voz ----- */
+#fun{display:flex;gap:6px;align-items:center;padding:8px 10px calc(8px + env(safe-area-inset-bottom));background:#0a082d;border-top:1px solid var(--line);user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#fun[hidden]{display:none}
+.with-kbd #fun{padding-bottom:8px}
+#fun button{flex:1;min-width:0;height:46px;border-radius:14px;background:rgba(255,255,255,.12);font-size:22px;touch-action:manipulation}
+#fun button:active{background:rgba(255,255,255,.28)}
+#fun .mic{flex:1.7;background:linear-gradient(90deg,#1fd6c4,#2fa4e0);touch-action:none}
+#fun .mic.rec{background:var(--red);animation:blink 1s infinite}
+#fun .mute{flex:.9;background:transparent}
+.funbtn{width:44px;height:44px;flex:none;border-radius:14px;background:rgba(255,255,255,.12);font-size:21px}
+#bubbles{position:absolute;left:12px;right:12px;bottom:calc(76px + env(safe-area-inset-bottom));display:flex;flex-direction:column;align-items:flex-start;gap:6px;pointer-events:none}
+.bubble{display:flex;align-items:center;gap:8px;max-width:100%;background:#fff;color:#1b1464;border-radius:18px 18px 18px 4px;padding:7px 14px 7px 10px;font-weight:800;font-size:14px;box-shadow:0 8px 24px rgba(0,0,0,.4);animation:pop .25s}
+.bubble b{font-size:26px;line-height:1}
+.bubble.me{align-self:flex-end;border-radius:18px 18px 4px 18px}
 /* ----- emparejar por QR (sala sin internet) ----- */
 .pair{position:absolute;inset:0;z-index:30;background:rgba(10,8,45,.985);padding:18px 16px calc(16px + env(safe-area-inset-bottom));overflow-y:auto;display:flex;flex-direction:column;gap:12px}
 .pair h2{font-size:21px;text-align:center}
@@ -326,6 +340,7 @@ table.t td:last-child,table.t th:last-child{text-align:right;font-weight:800;col
 <div id="fx" aria-hidden="true"></div>
 <div id="app">
   <main id="screen"></main>
+  <div id="fun" hidden></div>
   <div id="kbd" hidden></div>
   <nav id="nav" aria-label="Navegación principal"></nav>
   <div id="overlay"></div>
@@ -13040,7 +13055,7 @@ const DEFAULTS = {
     sound: true, music: false, vibe: true,
     excluded: DEFAULT_EXCLUDED.slice(),
     active: CATS.map(c => c.id), custom: [],
-    mode: 'bots', bots: 2, locals: ['Jugador 2'], kbd: true
+    mode: 'bots', bots: 2, locals: ['Jugador 2'], kbd: true, fun: true
   },
   stats: { games: 0, best: 0, xp: 0, streak: 0, lastDay: '', cat: {}, history: [], daily: {} }
 };
@@ -13131,7 +13146,7 @@ function render() {
   const isTab = TABS.some(t => t.id === route);
   navEl.classList.toggle('hide', !isTab);
   navEl.innerHTML = TABS.map(t => `<button data-act="tab" data-r="${t.id}" class="${route === t.id ? 'on' : ''}"><b>${t.ic}</b>${t.t}</button>`).join('');
-  syncKbd();
+  syncKbd(); syncFun();
   if (POST[route]) POST[route]();
 }
 function toast(msg) {
@@ -13295,6 +13310,7 @@ function screenSettings() {
       <div><label>Música</label>${tgl('music', s.music, 't2', '🎵')}</div>
       <div><label>Vibración</label>${tgl('vibe', s.vibe, 't3', '📳')}</div>
       <div><label>Teclado sin ayudas</label>${tgl('kbd', s.kbd, 't1', '⌨️')}</div>
+      <div><label>Audios de jugadores</label>${tgl('fun', s.fun, 't2', '🎤')}</div>
     </div>
     <div class="lbl">Dificultad de los bots</div>${seg('diff', s.diff, [['easy', 'Fácil'], ['normal', 'Normal'], ['expert', 'Experto']])}
     <div class="lbl">Tiempo por ronda</div>${seg('time', s.time, [[0, 'Sin límite'], [60, '60 s'], [90, '90 s'], [120, '120 s']])}
@@ -13355,6 +13371,7 @@ function screenRound() {
   }).join('');
   return `<div class="rhead"><div class="tile">${G.letter}</div>
     <div class="rinfo"><b>Ronda ${G.round + 1} de ${G.rounds}</b><span>${esc(p.name)} · ${p.total} pts</span></div>
+    ${G.mode === 'online' ? '<button class="funbtn" data-funopen aria-label="Sonidos rápidos">😜</button>' : ''}
     <div class="ring" id="ring"><svg viewBox="0 0 54 54"><circle class="bg" cx="27" cy="27" r="22"/><circle class="fg" id="ringfg" cx="27" cy="27" r="22" stroke-dasharray="138.2" stroke-dashoffset="0"/></svg><span id="tleft">${lim ? lim : '0:00'}</span></div></div>
     <div id="banner"></div>
     <form id="sheet" onsubmit="return false">${fields}</form>
@@ -13705,6 +13722,190 @@ function leaveRoom(msg) {
   go('home');
 }
 
+/* ---- sonidos rápidos y notas de voz ----
+   Viajan por la misma conexión del juego: el invitado los manda al anfitrión y él los reparte.
+   La voz se graba como muestras simples (12 kHz, 8 bits), no como archivo: así suena igual en
+   Android y iPhone. No se guarda en ningún lado. Durante la ronda solo hay sonidos rápidos. */
+const VC_RATE = 12000, VC_SECS = 5, VC_CHUNK = 12000, VC_MAX = 8;
+function noise(dur, vol, freq, type = 'bandpass', delay = 0) {
+  const a = ctx(); if (!a) return;
+  const n = Math.ceil(a.sampleRate * dur), b = a.createBuffer(1, n, a.sampleRate), x = b.getChannelData(0);
+  for (let i = 0; i < n; i++) x[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / n, 2);
+  const src = a.createBufferSource(), f = a.createBiquadFilter(), g = a.createGain();
+  src.buffer = b; f.type = type; f.frequency.value = freq; g.gain.value = vol;
+  src.connect(f).connect(g).connect(a.destination); src.start(a.currentTime + delay);
+}
+function voz(f0, f1, dur, vol, formant, delay = 0) {
+  const a = ctx(); if (!a) return;
+  const t = a.currentTime + delay, o = a.createOscillator(), f = a.createBiquadFilter(), g = a.createGain();
+  o.type = 'sawtooth'; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + dur);
+  f.type = 'bandpass'; f.frequency.value = formant; f.Q.value = 1.6;
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + .025); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(f).connect(g).connect(a.destination); o.start(t); o.stop(t + dur + .02);
+}
+const FUN = {
+  risa:     {ic: '😂', t: 'Risa', play: () => { for (let i = 0; i < 7; i++) { voz(330 - i * 18, 230 - i * 12, .13, 1.2, 950, i * .16); noise(.05, .25, 1800, 'bandpass', i * .16); } }},
+  aplausos: {ic: '👏', t: 'Aplausos', play: () => { for (let i = 0; i < 60; i++) noise(.035, .3 + Math.random() * .5, 1000 + Math.random() * 1400, 'bandpass', Math.random() * 1.6); }},
+  redoble:  {ic: '🥁', t: 'Redoble', play: () => { for (let i = 0; i < 26; i++) noise(.06, .1 + i * .012, 420, 'lowpass', i * .05); noise(.9, .35, 5000, 'highpass', 1.35); tone(90, .3, 'sine', .35, 1.35); }},
+  abucheo:  {ic: '👎', t: 'Abucheo', play: () => { [150, 171, 128].forEach((f, i) => voz(f, f * .62, 1.2, .75, 420, i * .06)); }},
+  apurate:  {ic: '⏰', t: '¡Apúrate!', play: () => { for (let i = 0; i < 8; i++) tone(i % 2 ? 1175 : 880, .09, 'square', .2, i * .11); vibrate([60, 40, 60]); }}
+};
+const funOn = () => !!(ROOM && NET.peer && ['room', 'round', 'review', 'final'].includes(route));
+const voiceOn = () => funOn() && route !== 'round';
+const vcIn = {}, funAt = {};           // audios que van llegando por partes · último sonido de cada jugador
+let REC = null, vcQueue = [], vcPlaying = null, funSent = 0, funOpen = false;
+function syncFun() {
+  const bar = $('#fun'), voice = voiceOn();
+  if (route !== 'round') funOpen = false;
+  if (!voice) { recCancel(); vcStop(); }
+  bar.hidden = !(voice || (funOn() && funOpen));
+  const key = voice + '|' + DB.settings.fun;         // no se redibuja si no cambió: alguien puede estar grabando
+  if (bar.dataset.key === key) return;
+  bar.dataset.key = key;
+  bar.innerHTML = Object.keys(FUN).map(k => `<button data-fun="${k}" aria-label="${FUN[k].t}">${FUN[k].ic}</button>`).join('') +
+    (voice ? '<button class="mic" data-mic aria-label="Mantén presionado para hablar">🎤</button>' : '') +
+    `<button class="mute" data-funmute aria-label="${DB.settings.fun ? 'Silenciar audios' : 'Activar audios'}">${DB.settings.fun ? '🔊' : '🔇'}</button>`;
+}
+function bubble(p, ic, text, ms) {
+  let box = $('#bubbles');
+  if (!box) { box = document.createElement('div'); box.id = 'bubbles'; overlay.appendChild(box); }
+  while (box.children.length > 3) box.firstChild.remove();
+  const b = document.createElement('div'); b.className = 'bubble' + (ROOM && p === ROOM.me ? ' me' : '');
+  b.innerHTML = `<b>${ic}</b><span>${esc(text)}</span>`; box.appendChild(b); setTimeout(() => b.remove(), ms);
+}
+const funName = p => ROOM && ROOM.players[p] ? (p === ROOM.me ? 'Tú' : ROOM.players[p].name) : '';
+/* mi mensaje: el anfitrión lo reparte a todos; el invitado se lo manda al anfitrión */
+function funSend(m) { if (NET.isHost) { sendAll(Object.assign({p: ROOM.me}, m)); return true; } return toHost(m); }
+function funTap(k) {
+  if (!funOn() || Date.now() - funSent < 900) return;
+  if (!funSend({t: 'fx', k})) return toast('Sin conexión en este momento');
+  funSent = Date.now(); funShow(ROOM.me, k);
+  if (route === 'round') { funOpen = false; syncFun(); }
+}
+function funShow(p, k) {
+  if (DB.settings.fun && !document.hidden && !REC) FUN[k].play();
+  bubble(p, FUN[k].ic, funName(p), 2200);
+}
+/* anfitrión: revisa y reparte lo que manda un invitado */
+function funRelay(conn, idx, d) {
+  let m;
+  if (d.t === 'fx') {
+    if (!Object.hasOwn(FUN, d.k) || Date.now() - (funAt[idx] || 0) < 500) return;
+    funAt[idx] = Date.now(); m = {t: 'fx', p: idx, k: d.k};
+  } else {
+    if (route === 'round' || route === 'draw' || !vcOk(d)) return;
+    m = {t: 'vc', p: idx, id: d.id, i: d.i, n: d.n, d: d.d};
+  }
+  Object.values(NET.conns).forEach(c => { if (c !== conn && c.open) { try { c.send(m); } catch (e) {} } });
+  funGet(idx, m);
+}
+const vcOk = d => Number.isInteger(d.n) && d.n > 0 && d.n <= VC_MAX && Number.isInteger(d.i) && d.i >= 0 && d.i < d.n && typeof d.d === 'string' && d.d.length <= VC_CHUNK;
+function funGet(p, d) {
+  if (!ROOM || !ROOM.players[p] || !funOn()) return;
+  if (d.t === 'fx') { if (Object.hasOwn(FUN, d.k)) funShow(p, d.k); return; }
+  if (!vcOk(d)) return;
+  let v = vcIn[p];
+  if (!v || v.id !== d.id || v.n !== d.n) v = vcIn[p] = {id: d.id, n: d.n, parts: [], got: 0};
+  if (v.parts[d.i] === undefined) { v.parts[d.i] = d.d; v.got++; }
+  if (v.got < v.n) return;
+  delete vcIn[p];
+  if (!voiceOn() || document.hidden) return;
+  if (!DB.settings.fun) return bubble(p, '🔇', funName(p) + ' mandó un audio', 2200);
+  if (vcQueue.length >= 6) vcQueue.shift();
+  vcQueue.push({p, pcm: vcDecode(v.parts.join(''))}); vcNext();
+}
+/* los audios suenan uno tras otro, y esperan si uno mismo está grabando */
+function vcNext() {
+  if (vcPlaying || REC || !vcQueue.length) return;
+  const a = ctx(), v = vcQueue.shift(); if (!a || !v.pcm.length) return;
+  const b = a.createBuffer(1, v.pcm.length, VC_RATE); b.getChannelData(0).set(v.pcm);
+  const src = a.createBufferSource(); src.buffer = b; src.connect(a.destination);
+  const done = () => { if (vcPlaying !== src) return; clearTimeout(t); vcPlaying = null; vcNext(); };
+  const t = setTimeout(done, b.duration * 1000 + 1500);      // por si el navegador no avisa que terminó
+  vcPlaying = src; src.onended = done; src.start();
+  bubble(v.p, '🗣️', funName(v.p), b.duration * 1000 + 300);
+}
+function vcStop() { vcQueue = []; const s = vcPlaying; vcPlaying = null; if (s) { try { s.stop(); } catch (e) {} } }
+/* 8 bits con curva mu: la voz baja conserva detalle */
+function vcEncode(x) {
+  let peak = 0; for (const v of x) peak = Math.max(peak, Math.abs(v));
+  const gain = peak > .01 ? Math.min(6, .9 / peak) : 1; let out = '';
+  for (const v of x) { const y = v * gain; out += String.fromCharCode(Math.round((Math.sign(y) * Math.log1p(255 * Math.min(1, Math.abs(y))) / Math.log(256) + 1) * 127.5)); }
+  return btoa(out);
+}
+function vcDecode(s) {
+  let r = ''; try { r = atob(s); } catch (e) {}
+  const x = new Float32Array(r.length);
+  for (let i = 0; i < r.length; i++) { const y = r.charCodeAt(i) / 127.5 - 1; x[i] = Math.sign(y) * (Math.pow(256, Math.abs(y)) - 1) / 255; }
+  return x;
+}
+/* mantener presionado graba; soltar envía. El micrófono solo está abierto mientras se graba. */
+async function recStart() {
+  if (REC || !voiceOn()) return;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return toast('Abre el juego en Chrome o Safari para hablar');
+  const a = ctx(); if (!a) return;
+  const r = REC = {held: true, live: false, buf: [], len: 0};
+  try { r.stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true}}); }
+  catch (e) {
+    if (REC === r) REC = null;
+    toast(e.name === 'NotAllowedError' ? 'Permite el micrófono en el navegador para hablar' : 'No se pudo usar el micrófono'); vcNext(); return;
+  }
+  if (REC !== r || !r.held) { recClose(r); toast('Mantén presionado 🎤 mientras hablas'); return; }
+  if (a.state === 'suspended') { try { await a.resume(); } catch (e) {} if (REC !== r) return; }
+  vcHush(); r.live = true; r.rate = a.sampleRate;
+  r.src = a.createMediaStreamSource(r.stream); r.node = a.createScriptProcessor(2048, 1, 1);
+  r.node.onaudioprocess = e => { if (REC === r) { const x = new Float32Array(e.inputBuffer.getChannelData(0)); r.buf.push(x); r.len += x.length; } };
+  r.src.connect(r.node); r.node.connect(a.destination);      // no emite sonido, pero algunos navegadores lo exigen
+  const m = $('#fun .mic'); if (m) { m.classList.add('rec'); m.textContent = '🔴'; }
+  vibrate(30); bubble(ROOM.me, '🔴', 'Habla… suelta para enviar', VC_SECS * 1000);
+  r.timer = setTimeout(recSend, VC_SECS * 1000);
+  if (!r.held) recSend();
+}
+function vcHush() { const s = vcPlaying; vcPlaying = null; if (s) { try { s.stop(); } catch (e) {} } }
+function recClose(r) {
+  clearTimeout(r.timer);
+  if (r.node) { r.node.onaudioprocess = null; try { r.src.disconnect(); r.node.disconnect(); } catch (e) {} }
+  if (r.stream) r.stream.getTracks().forEach(t => t.stop());
+  if (REC === r) REC = null;
+  const m = $('#fun .mic'); if (m) { m.classList.remove('rec'); m.textContent = '🎤'; }
+  const b = $('#bubbles'); if (b && r.live) [...b.children].forEach(x => { if (x.textContent.startsWith('🔴')) x.remove(); });
+  setTimeout(vcNext, 200);
+}
+function recCancel() { if (REC) recClose(REC); }
+function recSend() {
+  const r = REC; if (!r) return;
+  r.held = false; if (!r.live || r.ending) return;
+  r.ending = true;
+  setTimeout(() => {                               // un instante más, para no cortar la última sílaba
+    if (REC !== r) return;
+    recClose(r);
+    const all = new Float32Array(r.len); let at = 0; r.buf.forEach(x => { all.set(x, at); at += x.length; });
+    const k = r.rate / VC_RATE, n = Math.min(Math.floor(all.length / k), (VC_SECS + 1) * VC_RATE);
+    if (n < VC_RATE * .4) return toast('Mantén presionado 🎤 mientras hablas');
+    const x = new Float32Array(n);
+    for (let i = 0; i < n; i++) { const p = Math.floor(i * k), q = Math.max(p + 1, Math.floor((i + 1) * k)); let t = 0; for (let j = p; j < q; j++) t += all[j] || 0; x[i] = t / (q - p); }
+    const s = vcEncode(x), N = Math.ceil(s.length / VC_CHUNK), id = Date.now() % 1e9; let ok = voiceOn();
+    for (let i = 0; i < N && ok; i++) ok = funSend({t: 'vc', id, i, n: N, d: s.slice(i * VC_CHUNK, (i + 1) * VC_CHUNK)});
+    if (ok) bubble(ROOM.me, '✅', 'Audio enviado', 1500); else toast('No se pudo enviar el audio');
+  }, 120);
+}
+document.addEventListener('pointerdown', e => {
+  const t = e.target.closest && e.target.closest('[data-mic]'); if (!t) return;
+  e.preventDefault(); try { t.setPointerCapture(e.pointerId); } catch (x) {}
+  recStart();
+});
+document.addEventListener('pointerup', () => { if (REC) recSend(); });
+document.addEventListener('pointercancel', () => { if (REC) { if (REC.live) recCancel(); else REC.held = false; } });
+document.addEventListener('contextmenu', e => { if (e.target.closest && e.target.closest('#fun')) e.preventDefault(); });
+document.addEventListener('mousedown', e => { if (e.target.closest && e.target.closest('#fun,[data-funopen]')) e.preventDefault(); });   // no quita el cursor de la casilla
+document.addEventListener('click', e => {
+  const t = e.target.closest && e.target.closest('[data-fun],[data-funmute],[data-funopen]'); if (!t) return;
+  if (t.dataset.fun) return funTap(t.dataset.fun);
+  if ('funopen' in t.dataset) { funOpen = !funOpen; return syncFun(); }
+  DB.settings.fun = !DB.settings.fun; save(); if (!DB.settings.fun) vcStop();
+  syncFun(); toast(DB.settings.fun ? 'Audios activados 🔊' : 'Audios silenciados en tu celular 🔇');
+});
+
 /* ---- volver a la sala después de un corte ----
    Cada jugador recibe una clave (tok) que queda guardada en su celular. Si se le cae la
    conexión (WhatsApp, pantalla bloqueada, cambio de wifi a datos…) el anfitrión lo marca
@@ -13971,6 +14172,8 @@ function hostOnMsg(conn, d) {
     if (PAIR && PAIR.conn === conn) pairJoined(name);
   } else if (idx < 0) {
     return;
+  } else if (d.t === 'fx' || d.t === 'vc') {
+    funRelay(conn, idx, d);
   } else if (d.t === 'bye') {
     hostRemove(idx);
   } else if (d.t === 'away') {
@@ -14133,7 +14336,7 @@ setInterval(() => {
 document.addEventListener('visibilitychange', () => {
   if (!ROOM && !LINK) return;
   if (document.hidden) {
-    draftFlush();
+    recCancel(); vcStop(); draftFlush();
     if (NET.isHost) { sendAll({t: 'hostaway', round: G ? G.round : -1, a: route === 'round' ? sheetNow() : {}}); saveHost(true); } else toHost({t: 'away'});
     return;
   }
@@ -14174,6 +14377,7 @@ function guestOnMsg(d) {
   if (!G && ['round', 'stop', 'end', 'review', 'over', 'next'].includes(d.t)) return;      // aún no llega el estado de la partida
   switch (d.t) {
     case 'pong': break;
+    case 'fx': case 'vc': funGet(d.p, d); break;
     case 'hostaway': case 'hostback': NET.hostAway = d.t === 'hostaway'; if (route === 'review') { const top = screenEl.scrollTop; render(); screenEl.scrollTop = top; } break;
     case 'bye': leaveRoom('El anfitrión cerró la sala'); break;
     case 'sync': guestSync(d); break;
