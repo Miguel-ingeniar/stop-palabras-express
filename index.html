@@ -13269,7 +13269,7 @@ function screenRules() {
   <div class="card rules"><b>¿Cómo se juega?</b><ol>
     <li>Cada ronda se sortea una <b>letra</b>.</li>
     <li>Escribe una palabra que empiece con esa letra en <b>cada categoría</b>.</li>
-    <li>Cuando llenes todas las casillas pulsa <b>STOP</b>. Los demás tienen <b>5 segundos</b> para terminar.</li>
+    <li>Cuando llenes todas las casillas pulsa <b>STOP</b>. La ronda <b>se detiene de inmediato para todos</b>: vale lo que cada uno alcanzó a escribir.</li>
     <li>Se revisan las respuestas. Si una te parece mala (o buena), puedes <b>impugnarla</b> o <b>aceptarla</b>.</li>
     <li>Gana quien más puntos sume al terminar las rondas.</li></ol></div>
   <div class="card"><b>Puntuación</b>
@@ -13587,9 +13587,8 @@ function tick() {
   const auth = G.mode !== 'online' || NET.isHost;     // en línea, solo el anfitrión decide cuándo termina
   if (R.botStop && !R.stop && e >= R.botStop.at) callStop(R.botStop.bot);
   if (R.stop) {
-    const left = Math.ceil(R.stop.endAt - e);
-    const n = $('#bcount'); if (n && +n.textContent !== left) { n.textContent = Math.max(left, 0); sfx('count'); }
     if (auth && e >= R.stop.endAt) return finishRound(false);
+    return;                                        // el reloj queda quieto en el momento del STOP
   }
   if (auth && G.time && e >= G.time) return finishRound(true);
   // temporizador
@@ -13601,16 +13600,19 @@ function tick() {
     ring.classList.toggle('low', left <= 10);
   } else { t.textContent = fmtTime(e); fg.setAttribute('stroke-dashoffset', (138.2 * (1 - (e % 60) / 60)).toFixed(1)); }
 }
+/* STOP congela la ronda en el acto: nadie puede escribir más. STOP_SHOW es solo lo que dura el aviso */
+const STOP_SHOW = 1.5;
 function callStop(by) {
   if (R.stop || R.locked) return;
-  const local = G.mode === 'local', guest = G.mode === 'online' && !NET.isHost;
-  R.stop = {by, endAt: local ? R.e : guest ? R.e + 5 : Math.min(R.e + 5, G.time || Infinity)};
+  const local = G.mode === 'local';
+  R.stop = {by, at: R.e, endAt: local ? R.e : R.e + STOP_SHOW};
+  $$('#sheet .cas').forEach(i => i.readOnly = true);
   if (G.mode === 'online' && NET.isHost) sendAll({t: 'stop', by: G.players.indexOf(by)});
   sfx('stop'); vibrate([80, 40, 80]);
   if (local) return finishRound(false);
   const mine = by === G.players[G.me || 0];
-  $('#banner').innerHTML = `<div class="banner"><span class="n" id="bcount">5</span><div>${mine ? '¡Dijiste STOP!' : '¡' + esc(by.name) + ' dijo STOP!'}<div style="font-size:13px;font-weight:600;opacity:.9">${mine ? 'Los demás terminan en…' : 'Termina rápido lo que estés escribiendo'}</div></div></div>`;
-  if (mine) { $$('#sheet .cas').forEach(i => i.readOnly = true); }
+  $('#banner').innerHTML = `<div class="banner"><span class="n">✋</span><div>${mine ? '¡Dijiste STOP!' : '¡' + esc(by.name) + ' dijo STOP!'}<div style="font-size:13px;font-weight:600;opacity:.9">Se acabó la ronda, ya nadie puede escribir</div></div></div>`;
+  screenEl.scrollTo({top: 0, behavior: 'auto'});
   updateSheet();
 }
 function finishRound(timeUp) {
@@ -13622,7 +13624,7 @@ function finishRound(timeUp) {
   G.cur.answers[pi] = ans;
   if (G.mode === 'online') return finishOnline(ans);
   if (G.mode === 'bots') {
-    const end = R.stop ? R.stop.endAt : (G.time || R.e);
+    const end = R.stop ? R.stop.at : (G.time || R.e);
     G.players.forEach((b, i) => {
       if (!b.bot) return;
       const a = {}; G.cats.forEach(c => { const q = b.plan[c]; a[c] = q.at <= end ? q.text : ''; });
@@ -14413,7 +14415,7 @@ function guestOnMsg(d) {
       if (route !== 'round' || !R) { NET.early.push(d); break; }
       if (d.t === 'end') finishRound(false);
       else {
-        if (d.by !== G.me) { R.pending = false; $$('#sheet .cas').forEach(i => i.readOnly = false); }
+        R.pending = false;
         R.e = (performance.now() - R.t0) / 1000; callStop(G.players[d.by]);
       }
       break;
